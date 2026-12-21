@@ -26,8 +26,8 @@ jobs:
           packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
       - run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
       - run: gradle --no-daemon :app:assembleDebug :app:lintDebug
-      - run: cp app/build/outputs/apk/debug/app-debug.apk Dolly-Control-v0.1.0.apk
+      - run: cp app/build/outputs/apk/debug/app-debug.apk Dolly-Control-v0.1.1.apk
       - uses: actions/upload-artifact@v4
         with:
           name: Dolly-Control-APK
-          path: Dolly-Control-v0.1.0.apk
+          path: Dolly-Control-v0.1.1.apk

@@ -28,7 +28,12 @@ public class DollyService extends AccessibilityService {
     private ScrollView settingsScroll;
     private TextView status, range, fromLabel, toLabel, durationLabel, gainLabel;
     private SeekBar fromBar,toBar,durationBar,gainBar,delayBar;
-    private Button profileButton, curveButton, modeButton, actionButton, toggleButton;
+    private Button profileButton, curveButton, modeButton, actionButton, toggleButton, methodButton;
+    private TextView methodHint;
+    private int method=0; // 0: wheel hold/drag, 1: wheel already open, 2: one pinch, 3: legacy segmented
+    private GestureDescription.StrokeDescription wheelHold;
+    private float wheelX,wheelY;
+    private String phase="";
     private CheckBox verified;
     private SharedPreferences prefs;
     private boolean visible, expanded=true, tele, automatic, armed, running, waiting, recording, cameraActive, lastRecording, busy;
@@ -47,7 +52,7 @@ public class DollyService extends AccessibilityService {
         wm=(WindowManager)getSystemService(WINDOW_SERVICE);
         prefs=getSharedPreferences("dolly",MODE_PRIVATE);
         tele=prefs.getBoolean("tele",false); automatic=prefs.getBoolean("automatic",false);
-        curve=prefs.getInt("curve",1); duration=prefs.getInt("duration",5);delay=prefs.getInt("delay",0);
+        method=prefs.getInt("method_v2",0); curve=prefs.getInt("curve",1); duration=prefs.getInt("duration",5);delay=prefs.getInt("delay",0);
         loadProfile(); lastOrientation=getResources().getConfiguration().orientation;
         handler.removeCallbacks(watcher); handler.post(watcher);
     }
@@ -60,7 +65,7 @@ public class DollyService extends AccessibilityService {
     private void save(){
         String k=tele?"tele":"main";
         prefs.edit().putBoolean("tele",tele).putBoolean("automatic",automatic).putInt("curve",curve)
-                .putInt("duration",duration).putInt("delay",delay).putFloat(k+"from",from)
+                .putInt("method_v2",method).putInt("duration",duration).putInt("delay",delay).putFloat(k+"from",from)
                 .putFloat(k+"to",to).putFloat(k+"gain",gain).apply();
     }
     private float minZoom(){return tele?2.6f:1f;}
@@ -146,7 +151,7 @@ public class DollyService extends AccessibilityService {
         });
         toggleButton=button("−");header.addView(toggleButton,new LinearLayout.LayoutParams(dp(44),dp(38)));overlay.addView(header);
         status=label("Selecciona la lente nativa antes de grabar",12);overlay.addView(status);
-        body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);settingsScroll=new ScrollView(this);settingsScroll.setFillViewport(false);settingsScroll.addView(body);int maxHeight=Math.max(dp(100),metrics().heightPixels-dp(165));overlay.addView(settingsScroll,new LinearLayout.LayoutParams(-1,Math.min(dp(550),maxHeight)));
+        body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);settingsScroll=new ScrollView(this){@Override protected void onMeasure(int w,int h){int max=Math.max(dp(100),metrics().heightPixels-dp(165));super.onMeasure(w,android.view.View.MeasureSpec.makeMeasureSpec(Math.min(dp(620),max),android.view.View.MeasureSpec.AT_MOST));}};settingsScroll.setFillViewport(false);settingsScroll.addView(body);overlay.addView(settingsScroll,new LinearLayout.LayoutParams(-1,-2));
         profileButton=button("");body.addView(profileButton);
         range=label("",12);body.addView(range);
         fromLabel=label("",13);body.addView(fromLabel);fromBar=bar(body,0,v->{from=minZoom()+v/10f;if(verified!=null)verified.setChecked(false);updateLabels();save();});
@@ -154,6 +159,8 @@ public class DollyService extends AccessibilityService {
         Button swap=button("Invertir inicio / final");body.addView(swap);swap.setOnClickListener(v->{if(running||waiting||armed)return;float f=from;from=to;to=f;verified.setChecked(false);syncBars();save();});
         durationLabel=label("",13);body.addView(durationLabel);durationBar=bar(body,59,v->{duration=v+1;updateLabels();save();});durationBar.setProgress(duration-1);
         TextView dl=label("Cuenta regresiva: "+delay+" s",13);body.addView(dl);delayBar=bar(body,10,v->{delay=v;dl.setText("Cuenta regresiva: "+delay+" s");save();});delayBar.setProgress(delay);
+        methodButton=button("");body.addView(methodButton);methodHint=label("",11);body.addView(methodHint);
+        methodButton.setOnClickListener(v->{if(!running&&!waiting&&!armed){method=(method+1)%4;updateLabels();save();}});
         curveButton=button(""); modeButton=button("");
         LinearLayout controls=row();addEqual(controls,curveButton);addEqual(controls,modeButton);body.addView(controls);
         gainLabel=label("",13);body.addView(gainLabel);gainBar=bar(body,100,v->{gain=.5f+v/100f;updateLabels();save();});
@@ -161,7 +168,7 @@ public class DollyService extends AccessibilityService {
         profileButton.setOnClickListener(v->{if(running||waiting||armed)return;save();tele=!tele;loadProfile();verified.setChecked(false);syncBars();save();});
         curveButton.setOnClickListener(v->{if(!running&&!waiting&&!armed){curve=(curve+1)%4;updateLabels();save();}});
         modeButton.setOnClickListener(v->{if(!running&&!waiting&&!armed){automatic=!automatic;updateLabels();save();}});
-        actionButton=button("INICIAR ZOOM");actionButton.setTextColor(ACCENT);overlay.addView(actionButton);actionButton.setOnClickListener(v->action());
+        actionButton=button("INICIAR ZOOM");actionButton.setTextColor(PANEL);actionButton.setBackgroundTintList(android.content.res.ColorStateList.valueOf(ACCENT));overlay.addView(actionButton);actionButton.setOnClickListener(v->action());
         toggleButton.setOnClickListener(v->{expanded=!expanded;settingsScroll.setVisibility(expanded?android.view.View.VISIBLE:android.view.View.GONE);toggleButton.setText(expanded?"−":"+");});
         syncBars();
         settingsScroll.setVisibility(expanded?android.view.View.VISIBLE:android.view.View.GONE);toggleButton.setText(expanded?"−":"+");
@@ -185,7 +192,9 @@ public class DollyService extends AccessibilityService {
         fromLabel.setText("Zoom inicial confirmado: "+fmt(from));toLabel.setText("Zoom final solicitado: "+fmt(to));
         durationLabel.setText("Duración: "+duration+" s");
         gainLabel.setText(String.format(Locale.US,"Calibración: %.2f",gain));
-        curveButton.setText(new String[]{"Lineal","Suave","Acelera","Frena"}[curve]);
+        curveButton.setText(method==3?new String[]{"Lineal","Suave","Acelera","Frena"}[curve]:"Lineal · continuo");curveButton.setEnabled(method==3);
+        methodButton.setText(new String[]{"Ruleta · mantener y arrastrar","Ruleta ya abierta · arrastrar","Pellizco · un solo gesto","Pellizco segmentado (anterior)"}[method]);
+        methodHint.setText(new String[]{"Mantiene pulsado el zoom nativo y arrastra. Usar en vídeo vertical 4K/60.","Abre la ruleta manualmente durante la grabación y pulsa iniciar. Sin espera.","Dos dedos en un único gesto; evita la cadena de la versión anterior.","Método previo: curvas avanzadas; puede interrumpirse en HyperOS."}[method]);
         modeButton.setText(automatic?"Automático":"Manual");
     }
     private void say(String s){if(status!=null)status.setText(s);}
@@ -203,7 +212,7 @@ public class DollyService extends AccessibilityService {
     private void beginCountdown(){
         if(!nativeCameraInFront()){abort("Cámara no activa");return;}
         armed=false; waiting=true; actionButton.setText("CANCELAR");int id=++runId;
-        countdown(id,delay);
+        countdown(id,method==1?0:delay);
     }
     private void countdown(int id,int n){
         if(id!=runId||!waiting)return;
@@ -215,6 +224,8 @@ public class DollyService extends AccessibilityService {
     private void startGesture(int id){
         if(!nativeCameraInFront()){abort("Cámara cerrada");return;}
         DisplayMetrics m=metrics();
+        if(method<=1&&m.widthPixels>m.heightPixels){abort("Ruleta: orientación horizontal no calibrada. Usa pellizco continuo.");return;}
+        if(method!=3){startCompatibility(id,m);return;}
         cx=m.widthPixels*.5f;cy=m.heightPixels*.50f;
         float totalRatio=(float)Math.pow(to/from,gain);
         if(totalRatio>6f||totalRatio<1f/6f){abort("Rango demasiado amplio: reduce calibración o zoom");return;}
@@ -225,6 +236,77 @@ public class DollyService extends AccessibilityService {
         lp.x=dp(8);lp.y=dp(42);try{wm.updateViewLayout(overlay,lp);}catch(Exception ignored){}
         lastSpan=beginSpan;leftStroke=null;rightStroke=null;step=0;running=true;busy=false;
         actionButton.setText("DETENER"); say("Zoom experimental "+fmt(from)+" → "+fmt(to));advance(id);
+    }
+    private Path xy(float x1,float y1,float x2,float y2){Path p=new Path();p.moveTo(x1,y1);if(x1!=x2||y1!=y2)p.lineTo(x2,y2);return p;}
+    private void startCompatibility(int id,DisplayMetrics m){
+        if(!nativeCameraInFront()){abort("Cámara cerrada");return;}
+        lp.x=dp(8);lp.y=dp(42);try{wm.updateViewLayout(overlay,lp);}catch(Exception ignored){}
+        leftStroke=rightStroke=wheelHold=null;running=true;busy=false;actionButton.setText("DETENER");
+        // Delay one frame after collapsing the overlay to avoid sending touches into its old layout.
+        handler.postDelayed(()->{
+            if(id!=runId||!running)return;
+            if(!nativeCameraInFront()){abort("Cámara cerrada");return;}
+            if(method==2){
+                float ratio=(float)Math.pow(to/from,gain);
+                if(ratio>6f||ratio<1f/6f){abort("Rango demasiado amplio; reduce el salto");return;}
+                float span=.65f*Math.min(m.widthPixels,m.heightPixels);
+                float b=ratio>1?span/ratio:span,e=b*ratio;
+                float x=m.widthPixels*.50f,y=m.heightPixels*.50f;
+                GestureDescription g=new GestureDescription.Builder()
+                    .addStroke(new GestureDescription.StrokeDescription(xy(x-b/2,y,x-e/2,y),0,duration*1000L))
+                    .addStroke(new GestureDescription.StrokeDescription(xy(x+b/2,y,x+e/2,y),0,duration*1000L)).build();
+                phase="Pellizco único";sendFinal(id,g);
+            }else{
+                // In the user's screen capture, the recording zoom pill is at x=.50,y=.715.
+                // The open wheel is centred at y=.63. Avoid the shutter and lens presets.
+                wheelX=m.widthPixels*.50f;wheelY=m.heightPixels*(method==0?.715f:.63f);
+                double log=Math.log(to/from);
+                float delta=(float)(-log/Math.log(2.5)*m.widthPixels*.34f*gain);
+                if(Math.abs(delta)>m.widthPixels*.44f){abort("Rango de ruleta demasiado amplio; usa un tramo menor o calibra");return;}
+                float dest=wheelX+delta;
+                if(method==1){
+                    phase="Arrastre de ruleta abierta";
+                    sendFinal(id,new GestureDescription.Builder().addStroke(new GestureDescription.StrokeDescription(xy(wheelX,wheelY,dest,wheelY),0,duration*1000L)).build());
+                }else{
+                    phase="Ruleta 1/2 · pulsación larga";say(phase);
+                    try{
+                        wheelHold=new GestureDescription.StrokeDescription(xy(wheelX,wheelY,wheelX,wheelY),0,650,true);
+                        GestureDescription hold=new GestureDescription.Builder().addStroke(wheelHold).build();
+                        busy=true;
+                        boolean accepted=dispatchGesture(hold,new GestureResultCallback(){
+                            @Override public void onCompleted(GestureDescription gd){
+                                busy=false;
+                                if(id!=runId||!running||!nativeCameraInFront()){releaseWheel();return;}
+                                try{
+                                    GestureDescription.StrokeDescription drag=wheelHold.continueStroke(xy(wheelX,wheelY,dest,wheelY),0,duration*1000L,false);
+                                    wheelHold=null;phase="Ruleta 2/2 · arrastre";
+                                    sendFinal(id,new GestureDescription.Builder().addStroke(drag).build());
+                                }catch(Exception ex){releaseWheel();abort("Ruleta: no se pudo iniciar el arrastre");}
+                            }
+                            @Override public void onCancelled(GestureDescription gd){busy=false;wheelHold=null;if(id==runId)abort("Ruleta: pulsación larga interrumpida");}
+                        },handler);
+                        if(!accepted){busy=false;wheelHold=null;abort("Android rechazó la pulsación de ruleta");}
+                    }catch(Exception ex){busy=false;wheelHold=null;abort("No se pudo abrir la ruleta");}
+                }
+            }
+        },180);
+    }
+    private void sendFinal(int id,GestureDescription g){
+        if(id!=runId||!running||!nativeCameraInFront()){abort("Cámara no activa");return;}
+        say(phase+" · "+fmt(from)+" → "+fmt(to));busy=true;
+        final String tag=phase;
+        try{
+            boolean accepted=dispatchGesture(g,new GestureResultCallback(){
+                @Override public void onCompleted(GestureDescription gd){busy=false;if(id!=runId)return;running=false;actionButton.setText("INICIAR ZOOM");if(verified!=null)verified.setChecked(false);say(tag+" enviado · comprueba zoom real");}
+                @Override public void onCancelled(GestureDescription gd){busy=false;if(id==runId)abort(tag+" interrumpido por Android");}
+            },handler);
+            if(!accepted){busy=false;abort("Android rechazó: "+tag);}
+        }catch(Exception ex){busy=false;abort("Error al enviar: "+tag);}
+    }
+    private void releaseWheel(){
+        GestureDescription.StrokeDescription h=wheelHold;wheelHold=null;
+        if(h==null||!nativeCameraInFront())return;
+        try{dispatchGesture(new GestureDescription.Builder().addStroke(h.continueStroke(xy(wheelX,wheelY,wheelX,wheelY),0,20,false)).build(),null,handler);}catch(Exception ignored){}
     }
     private float ease(float t){
         switch(curve){case 1:return t*t*(3f-2f*t);case 2:return t*t;case 3:return 1f-(1f-t)*(1f-t);default:return t;}
@@ -259,7 +341,7 @@ public class DollyService extends AccessibilityService {
             .addStroke(r.continueStroke(path(cx+lastSpan/2,cx+lastSpan/2),0,20,false)).build(),null,handler);}catch(Exception ignored){}
     }
     private void abort(String message){
-        ++runId;running=false;waiting=false;armed=false;if(!busy)release();
+        ++runId;running=false;waiting=false;armed=false;if(!busy){release();releaseWheel();}
         if(actionButton!=null)actionButton.setText("INICIAR ZOOM");
         if(verified!=null)verified.setChecked(false);say(message);
     }
